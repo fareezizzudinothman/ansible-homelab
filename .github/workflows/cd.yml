@@ -119,11 +119,18 @@ jobs:
 
           echo "=== Validate Playbooks ==="
 
-          find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) \
-              -print0 | while IFS= read -r -d '' file; do
+          if [ -d playbooks ]; then
+
+              while IFS= read -r -d '' file; do
                   echo "Validating: $file"
                   ansible-playbook -i inventory.ini "$file" --syntax-check
-              done
+              done < <(
+                  find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
+              )
+
+          else
+              echo "No playbooks directory found. Skipping validation."
+          fi
 
           echo "=== Check Webserver Connectivity ==="
 
