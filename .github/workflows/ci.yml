@@ -48,10 +48,21 @@ jobs:
 
       - name: Validate Playbook Syntax
         run: |
-          if [ -d playbooks ]; then
-            find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) \
-              -print0 | while IFS= read -r -d '' file; do
-                echo "Validating: $file"
-                ansible-playbook -i inventory.ini "$file" --syntax-check
-              done
+          if [ ! -d playbooks ]; then
+            echo "No playbooks directory found. Skipping syntax validation."
+            exit 0
           fi
+
+          mapfile -d '' files < <(
+            find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
+          )
+
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No playbooks found. Skipping syntax validation."
+            exit 0
+          fi
+
+          for file in "${files[@]}"; do
+            echo "Validating: $file"
+            ansible-playbook -i inventory.ini "$file" --syntax-check
+          done
