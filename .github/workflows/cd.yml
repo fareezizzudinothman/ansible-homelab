@@ -1,0 +1,171 @@
+name: Ansible CD
+
+on:
+  workflow_run:
+    workflows:
+      - Ansible CI
+    types:
+      - completed
+    branches:
+      - main
+
+  # Lets you deploy by hand from the GitHub "Actions" tab
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deployments at the same time
+concurrency:
+  group: ansible-cd
+  cancel-in-progress: false
+
+env:
+  CONTROLLER_HOST: 100.86.177.32 # ansible-01 Tailscale IP
+  CONTROLLER_USER: ubuntu
+
+jobs:
+  deploy:
+    name: Deploy to Ansible Controller
+    # Run after a successful CI, or when started manually
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    environment: homelab-production
+
+    steps:
+      # 1. Connect: join the tailnet, then log in to the controller with an SSH key
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+      - name: Verify SSH Connection
+        run: |
+          # Trusts the host key on first sight. For stricter security, store the
+          # output of "ssh-keyscan -t ed25519 <ip>" in a secret and write that to
+          # ~/.ssh/known_hosts instead.
+          ssh-keyscan -H "$CONTROLLER_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/id_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            "$CONTROLLER_USER@$CONTROLLER_HOST" \
+            "hostname"
+
+      # 2. On the controller: install Ansible, clone/pull the repo
+      #    (the Galaxy and playbook parts are commented out until they are ready)
+      - name: Deploy Ansible Automation
+        run: |
+          ssh -i ~/.ssh/id_ed25519 \
+            -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 \
+            "$CONTROLLER_USER@$CONTROLLER_HOST" \
+            'bash -se' <<'REMOTE'
+
+          set -euo pipefail
+
+          REPO_URL="https://github.com/fareezizzudinothman/ansible-homelab.git"
+          REPO_PATH="/opt/ansible-homelab"
+
+          # NOTE: "sudo -n" never asks for a password. If your ubuntu user needs
+          # a sudo password, CI cannot type it, so it stops with a clear message.
+          # See the notes at the bottom of this script.
+
+          # --- Prepare repository directory (sudo only needed the first time) ---
+          if [ ! -d "$REPO_PATH" ]; then
+              sudo -n install -d -o ubuntu -g ubuntu "$REPO_PATH" || {
+                  echo "ERROR: cannot create $REPO_PATH without a sudo password."
+                  echo "Run once on the controller: sudo install -d -o ubuntu -g ubuntu $REPO_PATH"
+                  exit 1
+              }
+          fi
+
+          # --- Clone the repository if it is not there, otherwise pull ---
+          if [ ! -d "$REPO_PATH/.git" ]; then
+
+              if [ -n "$(find "$REPO_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+                  echo "ERROR: Repository directory is not empty."
+                  exit 1
+              fi
+
+              echo "Cloning Ansible repository..."
+              git clone "$REPO_URL" "$REPO_PATH"
+
+          else
+
+              echo "Pulling latest Ansible repository..."
+              git -C "$REPO_PATH" pull --ff-only origin main
+
+          fi
+
+          # --- Install Ansible Core if not installed ---
+          echo "Checking Ansible installation..."
+
+          if ! command -v ansible-playbook >/dev/null 2>&1; then
+              echo "Installing Ansible Core..."
+
+              sudo -n apt-get update && sudo -n apt-get install -y ansible-core || {
+                  echo "ERROR: cannot install Ansible without a sudo password."
+                  echo "Run once on the controller: sudo apt-get install -y ansible-core"
+                  exit 1
+              }
+          fi
+
+          ansible-playbook --version
+
+          cd "$REPO_PATH"
+
+          # ================================================================
+          # NOT READY YET - uncomment each section when you are ready.
+          # ================================================================
+
+          # --- Install Ansible Galaxy collections (SAMPLE) ---
+          # Best practice: list them in collections/requirements.yml, for example:
+          #   collections:
+          #     - name: community.docker
+          #     - name: community.postgresql
+          #
+          # echo "Installing Ansible Galaxy collections..."
+          # ansible-galaxy collection install -r collections/requirements.yml --upgrade
+          # ansible-galaxy collection list
+
+          # --- Run playbooks (SAMPLE) ---
+          # Check that the controller can reach every server first.
+          #
+          # echo "Checking connectivity..."
+          # ansible all -i inventory.ini -m ping
+          #
+          # echo "Running Ansible controller playbook..."
+          # ansible-playbook -i localhost, -c local playbooks/playbook-ansible.yaml
+          #
+          # echo "Running webserver playbook..."
+          # ansible-playbook -i inventory.ini playbooks/playbook-webserver-docker.yaml --limit webserver --become
+          #
+          # echo "Running postgres playbook..."
+          # ansible-playbook -i inventory.ini playbooks/playbook-postgres-setup.yaml --limit postgres --become
+
+          # ----------------------------------------------------------------
+          # If the target servers need a sudo password for --become, store it
+          # ONCE on the controller (never in GitHub):
+          #   install -m 600 /dev/null ~/.ansible-become-pass
+          #   nano ~/.ansible-become-pass      # put the password on one line
+          # Then add this to each ansible-playbook command:
+          #   --become-password-file ~/.ansible-become-pass
+          # ----------------------------------------------------------------
+
+          echo "Deployment steps completed."
+
+          REMOTE
