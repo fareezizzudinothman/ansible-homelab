@@ -9,7 +9,6 @@ on:
     branches:
       - main
 
-  # Lets you run the checks by hand from the GitHub "Actions" tab
   workflow_dispatch:
 
 permissions:
@@ -17,7 +16,7 @@ permissions:
 
 jobs:
   validate:
-    name: Validate Ansible code
+    name: Validate Ansible Infrastructure
     runs-on: ubuntu-latest
 
     steps:
@@ -37,39 +36,22 @@ jobs:
       - name: Check Ansible version
         run: ansible --version
 
-      # ---------------------------------------------------------------
-      # DISABLED FOR NOW: playbooks and Galaxy collections are not ready.
-      # Uncomment each step below when you are ready for it.
-      # ---------------------------------------------------------------
+      - name: Install Galaxy Roles
+        run: |
+          ansible-galaxy role install \
+            -r requirements/roles.yml
 
-      # --- Ansible Galaxy collections ---
-      # Tip: later, move these into collections/requirements.yml and use
-      #   ansible-galaxy collection install -r collections/requirements.yml
-      #
-      # - name: Install Ansible Galaxy Collections
-      #   run: |
-      #     ansible-galaxy collection install community.postgresql
-      #     ansible-galaxy collection install community.docker
+      - name: Install Galaxy Collections
+        run: |
+          ansible-galaxy collection install \
+            -r requirements/collections.yml
 
-      # --- Playbook syntax check ---
-      # GitHub runners cannot reach your homelab. This only parses the
-      # playbooks; it never connects to any server.
-      # Add "-i inventory.ini" if you commit an inventory file, to avoid
-      # the "provided hosts list is empty" warning.
-      #
-      # - name: Validate Playbook Syntax
-      #   run: |
-      #     ansible-playbook playbooks/playbook-ansible.yaml --syntax-check
-      #     ansible-playbook playbooks/playbook-webserver-docker.yaml --syntax-check
-      #     ansible-playbook playbooks/playbook-postgres-setup.yaml --syntax-check
-      #     ansible-playbook playbooks/playbook-webserver-container-cloudflared.yaml --syntax-check
-      #     ansible-playbook playbooks/playbook-webserver-container-belanja.yaml --syntax-check
-      #     ansible-playbook playbooks/playbook-webserver-container-nginx.yaml --syntax-check
-
-      # --- Optional: style and best-practice lint (run after the Galaxy step) ---
-      #
-      # - name: Install ansible-lint
-      #   run: pip install ansible-lint
-      #
-      # - name: Lint playbooks
-      #   run: ansible-lint playbooks/
+      - name: Validate Playbook Syntax
+        run: |
+          if [ -d playbooks ]; then
+            find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) \
+              -print0 | while IFS= read -r -d '' file; do
+                echo "Validating: $file"
+                ansible-playbook -i inventory.ini "$file" --syntax-check
+              done
+          fi
