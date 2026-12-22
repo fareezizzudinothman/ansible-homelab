@@ -79,7 +79,7 @@ jobs:
             exit 1
           fi
 
-          VAULT_PASS_FILE="/tmp/ansible-vault-${GITHUB_RUN_ID}"
+          VAULT_PASS_FILE="/tmp/ansible-vault-password"
 
           printf '%s' "$ANSIBLE_VAULT_PASSWORD" | \
             ssh -i ~/.ssh/id_ed25519 \
@@ -97,7 +97,7 @@ jobs:
           set -euo pipefail
 
           REPO_PATH="/opt/ansible-homelab"
-          VAULT_PASS_FILE="/tmp/ansible-vault-${GITHUB_RUN_ID}"
+          VAULT_PASS_FILE="/tmp/ansible-vault-password"
 
           cleanup() {
               rm -f "$VAULT_PASS_FILE"
