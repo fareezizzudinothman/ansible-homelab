@@ -136,6 +136,14 @@ jobs:
 
           ansible webserver -m ping
 
-          echo "=== Ansible CI/CD Preparation Completed ==="
+          echo "=== Deploy Webserver Infrastructure ==="
+
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver.yaml \
+              --limit webserver \
+              --become
+
+          echo "=== Webserver Deployment Completed ==="
 
           REMOTE
