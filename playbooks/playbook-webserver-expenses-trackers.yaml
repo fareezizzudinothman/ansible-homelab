@@ -27,7 +27,7 @@
 
   tasks:
 
-    # Validate existing database configuration
+    # 1. Validate production database configuration
     - name: Check database environment file
       ansible.builtin.stat:
         path: "{{ app_deployment_dir }}/database/connection/db.env"
@@ -41,7 +41,7 @@
           - db_env_file.stat.mode == "0600"
         fail_msg: "Database connection file is missing or permissions are not 0600."
 
-    # Create application directories
+    # 2. Create application directories
     - name: Create application directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -53,14 +53,14 @@
         - "{{ app_base_dir }}"
         - "{{ app_deployment_dir }}"
 
-    # Create application Docker network
+    # 3. Create application Docker network
     - name: Create Expenses Tracker network
       community.docker.docker_network:
         name: "{{ frontend_network }}"
         driver: bridge
         state: present
 
-    # Create production Docker Compose
+    # 4. Create production Docker Compose
     - name: Create Expenses Tracker Compose file
       ansible.builtin.copy:
         dest: "{{ app_deployment_dir }}/compose.yaml"
@@ -135,9 +135,44 @@
             expenses_network:
               name: {{ frontend_network }}
               driver: bridge
-      register: expenses_compose
 
-    # Create Shared Nginx virtual host
+    # 5. Start application containers BEFORE configuring Nginx
+    - name: Deploy Expenses Tracker containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_deployment_dir }}"
+        project_name: expenses-trackers
+        state: present
+        pull: always
+        wait: true
+        wait_timeout: 180
+
+    # 6. Verify frontend container
+    - name: Get frontend container information
+      community.docker.docker_container_info:
+        name: "{{ app_frontend_container }}"
+      register: frontend_info
+
+    - name: Ensure frontend container is running
+      ansible.builtin.assert:
+        that:
+          - frontend_info.exists
+          - frontend_info.container.State.Status == "running"
+        fail_msg: "Expenses frontend container is not running."
+
+    # 7. Verify backend container
+    - name: Get backend container information
+      community.docker.docker_container_info:
+        name: "{{ app_backend_container }}"
+      register: backend_info
+
+    - name: Ensure backend container is running
+      ansible.builtin.assert:
+        that:
+          - backend_info.exists
+          - backend_info.container.State.Status == "running"
+        fail_msg: "Expenses backend container is not running."
+
+    # 8. Create Shared Nginx virtual host
     - name: Create Expenses Tracker Nginx configuration
       ansible.builtin.copy:
         dest: "{{ nginx_base_dir }}/conf.d/expenses.conf"
@@ -147,12 +182,12 @@
         content: |
           server {
               listen 80;
-              server_name expenses.fareezizzudinothman.com;
+              server_name {{ app_domain }};
 
               resolver 127.0.0.11 valid=10s ipv6=off;
 
               location / {
-                  set $frontend_upstream http://expenses-frontend:80;
+                  set $frontend_upstream http://{{ app_frontend_container }}:80;
                   proxy_pass $frontend_upstream;
 
                   proxy_set_header Host $host;
@@ -165,41 +200,19 @@
           }
       register: expenses_nginx_config
 
-    # Verify Shared Nginx configuration
+    # 9. Test Shared Nginx configuration
     - name: Test Shared Nginx configuration
       ansible.builtin.command:
         cmd: docker exec {{ nginx_container_name }} nginx -t
       changed_when: false
 
-    # Reload Shared Nginx when configuration changes
+    # 10. Reload Shared Nginx when configuration changes
     - name: Reload Shared Nginx
       ansible.builtin.command:
         cmd: docker exec {{ nginx_container_name }} nginx -s reload
       when: expenses_nginx_config.changed
 
-    # Deploy application
-    - name: Deploy Expenses Tracker containers
-      community.docker.docker_compose_v2:
-        project_src: "{{ app_deployment_dir }}"
-        project_name: expenses-trackers
-        state: present
-        pull: always
-        wait: true
-        wait_timeout: 120
-
-    # Verify frontend container
-    - name: Get frontend container information
-      community.docker.docker_container_info:
-        name: "{{ app_frontend_container }}"
-      register: frontend_info
-
-    # Verify backend container
-    - name: Get backend container information
-      community.docker.docker_container_info:
-        name: "{{ app_backend_container }}"
-      register: backend_info
-
-    # Verify API health
+    # 11. Verify API health
     - name: Verify Expenses Tracker API health
       ansible.builtin.command:
         cmd: >
@@ -214,12 +227,13 @@
       delay: 5
       until: api_health.rc == 0
 
-    # Display deployment status
+    # 12. Display deployment status
     - name: Display Expenses Tracker deployment status
       ansible.builtin.debug:
         msg:
           - "Application: {{ app_name }}"
           - "Domain: {{ app_domain }}"
+          - "Image tag: {{ image_tag }}"
           - "Frontend: {{ frontend_info.container.State.Status }}"
           - "Backend: {{ backend_info.container.State.Status }}"
           - "API health: {{ api_health.stdout }}"
