@@ -68,6 +68,25 @@ jobs:
             "$CONTROLLER_USER@$CONTROLLER_HOST" \
             "hostname"
 
+      - name: Transfer Ansible Vault Password
+        env:
+          ANSIBLE_VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$ANSIBLE_VAULT_PASSWORD" ]; then
+            echo "ERROR: ANSIBLE_VAULT_PASSWORD is not configured."
+            exit 1
+          fi
+
+          VAULT_PASS_FILE="/tmp/ansible-vault-${GITHUB_RUN_ID}"
+
+          printf '%s' "$ANSIBLE_VAULT_PASSWORD" | \
+            ssh -i ~/.ssh/id_ed25519 \
+              -o StrictHostKeyChecking=yes \
+              "$CONTROLLER_USER@$CONTROLLER_HOST" \
+              "umask 077; cat > '$VAULT_PASS_FILE'"
+
       - name: Deploy Ansible Automation
         run: |
           ssh -i ~/.ssh/id_ed25519 \
@@ -78,7 +97,22 @@ jobs:
           set -euo pipefail
 
           REPO_PATH="/opt/ansible-homelab"
+          VAULT_PASS_FILE="/tmp/ansible-vault-${GITHUB_RUN_ID}"
+
+          cleanup() {
+              rm -f "$VAULT_PASS_FILE"
+          }
+
+          trap cleanup EXIT
+
           REPO_URL="https://github.com/fareezizzudinothman/ansible-homelab.git"
+
+          if [ ! -f "$VAULT_PASS_FILE" ]; then
+              echo "ERROR: Vault password file not found."
+              exit 1
+          fi
+
+          chmod 600 "$VAULT_PASS_FILE"
 
           echo "=== Update Repository ==="
 
@@ -94,8 +128,6 @@ jobs:
           echo "=== Check Ansible ==="
 
           if ! command -v ansible-playbook >/dev/null 2>&1; then
-              echo "Installing Ansible Core..."
-
               sudo -n apt-get update
               sudo -n apt-get install -y ansible-core
           fi
@@ -104,13 +136,11 @@ jobs:
 
           echo "=== Install Galaxy Roles ==="
 
-          ansible-galaxy role install \
-              -r requirements/roles.yml
+          ansible-galaxy role install -r requirements/roles.yml
 
           echo "=== Install Galaxy Collections ==="
 
-          ansible-galaxy collection install \
-              -r requirements/collections.yml
+          ansible-galaxy collection install -r requirements/collections.yml
 
           echo "=== Verify Galaxy Dependencies ==="
 
@@ -120,21 +150,22 @@ jobs:
           echo "=== Validate Playbooks ==="
 
           if [ -d playbooks ]; then
-
               while IFS= read -r -d '' file; do
                   echo "Validating: $file"
-                  ansible-playbook -i inventory.ini "$file" --syntax-check
+                  ansible-playbook \
+                      -i inventory.ini \
+                      "$file" \
+                      --syntax-check
               done < <(
                   find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
               )
-
-          else
-              echo "No playbooks directory found. Skipping validation."
           fi
 
           echo "=== Check Webserver Connectivity ==="
 
-          ansible webserver -m ping
+          ansible webserver \
+              -m ping \
+              --vault-password-file "$VAULT_PASS_FILE"
 
           echo "=== Deploy Webserver Infrastructure ==="
 
@@ -142,9 +173,7 @@ jobs:
               -i inventory.ini \
               playbooks/playbook-webserver.yaml \
               --limit webserver \
-              --become
-
-          echo "=== Webserver Deployment Completed ==="
+              --vault-password-file "$VAULT_PASS_FILE"
 
           echo "=== Deploy Nginx Reverse Proxy ==="
 
@@ -152,18 +181,16 @@ jobs:
               -i inventory.ini \
               playbooks/playbook-webserver-nginx.yaml \
               --limit webserver \
-              --become
+              --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== Nginx Deployment Completed ==="
-
-          echo "=== Deploy Postgres database ==="
+          echo "=== Deploy PostgreSQL 17 ==="
 
           ansible-playbook \
               -i inventory.ini \
               playbooks/playbook-webserver-postgres.yaml \
               --limit webserver \
-              --become
+              --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== postgres Deployment Completed ==="
+          echo "=== All Deployments Completed ==="
 
           REMOTE
