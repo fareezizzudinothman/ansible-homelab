@@ -156,4 +156,14 @@ jobs:
 
           echo "=== Nginx Deployment Completed ==="
 
+          echo "=== Deploy Postgres database ==="
+
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver-postgres.yaml \
+              --limit webserver \
+              --become
+
+          echo "=== postgres Deployment Completed ==="
+
           REMOTE
