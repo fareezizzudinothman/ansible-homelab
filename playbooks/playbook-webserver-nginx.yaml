@@ -1,0 +1,136 @@
+- name: Deploy Nginx Reverse Proxy
+  hosts: webserver
+  become: true
+  gather_facts: false
+
+  vars:
+    nginx_base_dir: /opt/webstack/infrastructure/nginx
+    nginx_host_port: 2001
+    nginx_container_name: nginx-proxy
+    nginx_network: proxy_network
+    nginx_image: nginx:stable-alpine
+
+  tasks:
+
+    # Create Nginx directories
+    - name: Create Nginx directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ nginx_base_dir }}"
+        - "{{ nginx_base_dir }}/conf.d"
+
+    # Create Docker network
+    - name: Create proxy network
+      community.docker.docker_network:
+        name: "{{ nginx_network }}"
+        driver: bridge
+        state: present
+
+    # Create default Nginx configuration
+    - name: Create default Nginx configuration
+      ansible.builtin.copy:
+        dest: "{{ nginx_base_dir }}/conf.d/default.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          server {
+              listen 80 default_server;
+              server_name _;
+
+              location = /health {
+                  access_log off;
+                  default_type text/plain;
+                  return 200 'nginx is healthy';
+              }
+
+              location / {
+                  return 404;
+              }
+          }
+
+    # Create Docker Compose configuration
+    - name: Create Nginx Docker Compose file
+      ansible.builtin.copy:
+        dest: "{{ nginx_base_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          services:
+            nginx:
+              image: {{ nginx_image }}
+              container_name: {{ nginx_container_name }}
+
+              restart: unless-stopped
+
+              ports:
+                - "{{ nginx_host_port }}:80"
+
+              volumes:
+                - ./conf.d:/etc/nginx/conf.d:ro
+
+              networks:
+                - proxy_network
+
+              security_opt:
+                - no-new-privileges:true
+
+              logging:
+                driver: json-file
+                options:
+                  max-size: "10m"
+                  max-file: "3"
+
+              healthcheck:
+                test:
+                  - CMD-SHELL
+                  - wget -q -O /dev/null http://127.0.0.1/health || exit 1
+                interval: 30s
+                timeout: 5s
+                retries: 3
+                start_period: 10s
+
+          networks:
+            proxy_network:
+              external: true
+              name: {{ nginx_network }}
+
+    # Deploy Nginx
+    - name: Deploy Nginx container
+      community.docker.docker_compose_v2:
+        project_src: "{{ nginx_base_dir }}"
+        project_name: nginx
+        state: present
+        pull: always
+        wait: true
+        wait_timeout: 60
+
+    # Verify Nginx configuration
+    - name: Verify Nginx configuration
+      ansible.builtin.command:
+        cmd: docker exec {{ nginx_container_name }} nginx -t
+      register: nginx_config_test
+      changed_when: false
+
+    - name: Display Nginx configuration result
+      ansible.builtin.debug:
+        msg: "{{ nginx_config_test.stderr }}"
+
+    # Verify HTTP endpoint
+    - name: Verify Nginx HTTP health endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ nginx_host_port }}/health"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: nginx_health
+
+    - name: Display Nginx health status
+      ansible.builtin.debug:
+        msg: "Nginx status: {{ nginx_health.content }}"
