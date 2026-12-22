@@ -25,7 +25,7 @@ env:
 
 jobs:
   deploy:
-    name: Deploy Ansible Infrastructure
+    name: Deploy Homelab Infrastructure and Applications
     if: >-
       ${{
         github.event_name == 'workflow_dispatch' ||
@@ -53,6 +53,13 @@ jobs:
         env:
           SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
         run: |
+          set -euo pipefail
+
+          if [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "ERROR: ANSIBLE_SSH_PRIVATE_KEY is not configured."
+            exit 1
+          fi
+
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
 
@@ -61,6 +68,8 @@ jobs:
 
       - name: Verify SSH Connection
         run: |
+          set -euo pipefail
+
           ssh-keyscan -H "$CONTROLLER_HOST" >> ~/.ssh/known_hosts
 
           ssh -i ~/.ssh/id_ed25519 \
@@ -79,16 +88,16 @@ jobs:
             exit 1
           fi
 
-          VAULT_PASS_FILE="/tmp/ansible-vault-password"
-
           printf '%s' "$ANSIBLE_VAULT_PASSWORD" | \
             ssh -i ~/.ssh/id_ed25519 \
               -o StrictHostKeyChecking=yes \
               "$CONTROLLER_USER@$CONTROLLER_HOST" \
-              "umask 077; cat > '$VAULT_PASS_FILE'"
+              "umask 077; cat > /tmp/ansible-vault-password"
 
       - name: Deploy Ansible Automation
         run: |
+          set -euo pipefail
+
           ssh -i ~/.ssh/id_ed25519 \
             -o StrictHostKeyChecking=yes \
             "$CONTROLLER_USER@$CONTROLLER_HOST" \
@@ -104,8 +113,6 @@ jobs:
           }
 
           trap cleanup EXIT
-
-          REPO_URL="https://github.com/fareezizzudinothman/ansible-homelab.git"
 
           if [ ! -f "$VAULT_PASS_FILE" ]; then
               echo "ERROR: Vault password file not found."
@@ -149,17 +156,17 @@ jobs:
 
           echo "=== Validate Playbooks ==="
 
-          if [ -d playbooks ]; then
-              while IFS= read -r -d '' file; do
-                  echo "Validating: $file"
-                  ansible-playbook \
-                      -i inventory.ini \
-                      "$file" \
-                      --syntax-check
-              done < <(
-                  find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
-              )
-          fi
+          while IFS= read -r -d '' file; do
+              echo "Validating: $file"
+
+              ansible-playbook \
+                  -i inventory.ini \
+                  "$file" \
+                  --syntax-check
+
+          done < <(
+              find playbooks -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
+          )
 
           echo "=== Check Webserver Connectivity ==="
 
@@ -167,7 +174,7 @@ jobs:
               -m ping \
               --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== Deploy Webserver Infrastructure ==="
+          echo "=== 1. Deploy Webserver Infrastructure ==="
 
           ansible-playbook \
               -i inventory.ini \
@@ -175,15 +182,7 @@ jobs:
               --limit webserver \
               --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== Deploy Nginx Reverse Proxy ==="
-
-          ansible-playbook \
-              -i inventory.ini \
-              playbooks/playbook-webserver-nginx.yaml \
-              --limit webserver \
-              --vault-password-file "$VAULT_PASS_FILE"
-
-          echo "=== Deploy PostgreSQL 17 ==="
+          echo "=== 2. Deploy PostgreSQL 17 ==="
 
           ansible-playbook \
               -i inventory.ini \
@@ -191,10 +190,24 @@ jobs:
               --limit webserver \
               --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== All Deployments Completed ==="
+          echo "=== 3. Deploy Expenses Tracker ==="
 
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver-expenses-trackers.yaml \
+              --limit webserver \
+              --vault-password-file "$VAULT_PASS_FILE" \
+              -e "image_tag=latest"
 
-          echo "=== Deploy Cloudflare Tunnel ==="
+          echo "=== 4. Deploy Nginx Reverse Proxy ==="
+
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver-nginx.yaml \
+              --limit webserver \
+              --vault-password-file "$VAULT_PASS_FILE"
+
+          echo "=== 5. Deploy Cloudflare Tunnel ==="
 
           ansible-playbook \
               -i inventory.ini \
@@ -202,6 +215,10 @@ jobs:
               --limit webserver \
               --vault-password-file "$VAULT_PASS_FILE"
 
-          echo "=== Cloudflare Tunnel Deployment Completed ==="
+          echo "=== All Deployments Completed Successfully ==="
 
           REMOTE
+
+      - name: Cleanup SSH Credentials
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519
