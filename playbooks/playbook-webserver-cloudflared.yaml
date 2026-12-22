@@ -1,0 +1,79 @@
+- name: Deploy Cloudflare Tunnel
+  hosts: webserver
+  become: true
+  gather_facts: false
+
+  vars:
+    cloudflared_base_dir: /opt/webstack/infrastructure/cloudflared
+    cloudflared_container_name: cloudflared
+    cloudflared_network: proxy_network
+    cloudflared_image: cloudflare/cloudflared:latest
+
+  tasks:
+    - name: Create Cloudflared directory
+      ansible.builtin.file:
+        path: "{{ cloudflared_base_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Create Cloudflared environment file
+      ansible.builtin.copy:
+        dest: "{{ cloudflared_base_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          TUNNEL_TOKEN={{ cloudflared_tunnel_token }}
+      no_log: true
+
+    - name: Create Cloudflared Compose file
+      ansible.builtin.copy:
+        dest: "{{ cloudflared_base_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          services:
+            cloudflared:
+              image: {{ cloudflared_image }}
+              container_name: {{ cloudflared_container_name }}
+              restart: unless-stopped
+              command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+              networks:
+                - proxy_network
+              security_opt:
+                - no-new-privileges:true
+              logging:
+                driver: json-file
+                options:
+                  max-size: "10m"
+                  max-file: "3"
+
+          networks:
+            proxy_network:
+              external: true
+              name: {{ cloudflared_network }}
+      no_log: true
+
+    - name: Deploy Cloudflared container
+      community.docker.docker_compose_v2:
+        project_src: "{{ cloudflared_base_dir }}"
+        project_name: cloudflared
+        state: present
+        pull: always
+        wait: true
+        wait_timeout: 60
+      no_log: true
+
+    - name: Verify Cloudflared container
+      community.docker.docker_container_info:
+        name: "{{ cloudflared_container_name }}"
+      register: cloudflared_info
+
+    - name: Display Cloudflared status
+      ansible.builtin.debug:
+        msg:
+          - "Container: {{ cloudflared_container_name }}"
+          - "Status: {{ cloudflared_info.container.State.Status }}"

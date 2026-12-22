@@ -193,4 +193,15 @@ jobs:
 
           echo "=== All Deployments Completed ==="
 
+
+          echo "=== Deploy Cloudflare Tunnel ==="
+
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver-cloudflared.yaml \
+              --limit webserver \
+              --vault-password-file "$VAULT_PASS_FILE"
+
+          echo "=== Cloudflare Tunnel Deployment Completed ==="
+
           REMOTE
