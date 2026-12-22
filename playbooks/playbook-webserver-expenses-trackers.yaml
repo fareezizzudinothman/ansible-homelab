@@ -5,6 +5,7 @@
 
   vars:
     app_name: expenses-trackers
+
     app_base_dir: /opt/webstack/projects/expenses-trackers
     app_deployment_dir: /opt/webstack/projects/expenses-trackers/deployment
 
@@ -28,6 +29,7 @@
   tasks:
 
     # 1. Validate production database configuration
+
     - name: Check database environment file
       ansible.builtin.stat:
         path: "{{ app_deployment_dir }}/database/connection/db.env"
@@ -42,6 +44,7 @@
         fail_msg: "Database connection file is missing or permissions are not 0600."
 
     # 2. Create application directories
+
     - name: Create application directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -53,7 +56,8 @@
         - "{{ app_base_dir }}"
         - "{{ app_deployment_dir }}"
 
-    # 3. Create application Docker network
+    # 3. Ensure required Docker networks exist
+
     - name: Create Expenses Tracker network
       community.docker.docker_network:
         name: "{{ frontend_network }}"
@@ -61,6 +65,7 @@
         state: present
 
     # 4. Create production Docker Compose
+
     - name: Create Expenses Tracker Compose file
       ansible.builtin.copy:
         dest: "{{ app_deployment_dir }}/compose.yaml"
@@ -68,6 +73,8 @@
         group: root
         mode: "0644"
         content: |
+          name: expenses-trackers
+
           services:
 
             frontend:
@@ -124,6 +131,7 @@
                   max-file: "3"
 
           networks:
+
             proxy_network:
               external: true
               name: {{ proxy_network }}
@@ -133,20 +141,56 @@
               name: {{ database_network }}
 
             expenses_network:
+              external: true
               name: {{ frontend_network }}
-              driver: bridge
 
-    # 5. Start application containers BEFORE configuring Nginx
+    # 5. Detect existing frontend container
+
+    - name: Get existing frontend container
+      community.docker.docker_container_info:
+        name: "{{ app_frontend_container }}"
+      register: existing_frontend
+
+    # 6. Remove frontend only if owned by another Compose project
+
+    - name: Remove frontend container with incorrect project ownership
+      community.docker.docker_container:
+        name: "{{ app_frontend_container }}"
+        state: absent
+      when:
+        - existing_frontend.exists
+        - (existing_frontend.container.Config.Labels | default({})).get('com.docker.compose.project', '') != app_name
+
+    # 7. Detect existing backend container
+
+    - name: Get existing backend container
+      community.docker.docker_container_info:
+        name: "{{ app_backend_container }}"
+      register: existing_backend
+
+    # 8. Remove backend only if owned by another Compose project
+
+    - name: Remove backend container with incorrect project ownership
+      community.docker.docker_container:
+        name: "{{ app_backend_container }}"
+        state: absent
+      when:
+        - existing_backend.exists
+        - (existing_backend.container.Config.Labels | default({})).get('com.docker.compose.project', '') != app_name
+
+    # 9. Deploy application containers
+
     - name: Deploy Expenses Tracker containers
       community.docker.docker_compose_v2:
         project_src: "{{ app_deployment_dir }}"
-        project_name: expenses-trackers
+        project_name: "{{ app_name }}"
         state: present
         pull: always
         wait: true
         wait_timeout: 180
 
-    # 6. Verify frontend container
+    # 10. Verify frontend container
+
     - name: Get frontend container information
       community.docker.docker_container_info:
         name: "{{ app_frontend_container }}"
@@ -159,20 +203,23 @@
           - frontend_info.container.State.Status == "running"
         fail_msg: "Expenses frontend container is not running."
 
-    # 7. Verify backend container
+    # 11. Verify backend container
+
     - name: Get backend container information
       community.docker.docker_container_info:
         name: "{{ app_backend_container }}"
       register: backend_info
 
-    - name: Ensure backend container is running
+    - name: Ensure backend container is healthy
       ansible.builtin.assert:
         that:
           - backend_info.exists
           - backend_info.container.State.Status == "running"
-        fail_msg: "Expenses backend container is not running."
+          - backend_info.container.State.Health.Status == "healthy"
+        fail_msg: "Expenses backend container is not healthy."
 
-    # 8. Create Shared Nginx virtual host
+    # 12. Configure Shared Nginx virtual host
+
     - name: Create Expenses Tracker Nginx configuration
       ansible.builtin.copy:
         dest: "{{ nginx_base_dir }}/conf.d/expenses.conf"
@@ -200,19 +247,22 @@
           }
       register: expenses_nginx_config
 
-    # 9. Test Shared Nginx configuration
+    # 13. Test Shared Nginx configuration
+
     - name: Test Shared Nginx configuration
       ansible.builtin.command:
         cmd: docker exec {{ nginx_container_name }} nginx -t
       changed_when: false
 
-    # 10. Reload Shared Nginx when configuration changes
+    # 14. Reload Shared Nginx when configuration changes
+
     - name: Reload Shared Nginx
       ansible.builtin.command:
         cmd: docker exec {{ nginx_container_name }} nginx -s reload
       when: expenses_nginx_config.changed
 
-    # 11. Verify API health
+    # 15. Verify Expenses API health
+
     - name: Verify Expenses Tracker API health
       ansible.builtin.command:
         cmd: >
@@ -227,7 +277,8 @@
       delay: 5
       until: api_health.rc == 0
 
-    # 12. Display deployment status
+    # 16. Display deployment status
+
     - name: Display Expenses Tracker deployment status
       ansible.builtin.debug:
         msg:
@@ -235,5 +286,5 @@
           - "Domain: {{ app_domain }}"
           - "Image tag: {{ image_tag }}"
           - "Frontend: {{ frontend_info.container.State.Status }}"
-          - "Backend: {{ backend_info.container.State.Status }}"
+          - "Backend: {{ backend_info.container.State.Health.Status }}"
           - "API health: {{ api_health.stdout }}"
