@@ -146,4 +146,14 @@ jobs:
 
           echo "=== Webserver Deployment Completed ==="
 
+          echo "=== Deploy Nginx Reverse Proxy ==="
+
+          ansible-playbook \
+              -i inventory.ini \
+              playbooks/playbook-webserver-nginx.yaml \
+              --limit webserver \
+              --become
+
+          echo "=== Nginx Deployment Completed ==="
+
           REMOTE
