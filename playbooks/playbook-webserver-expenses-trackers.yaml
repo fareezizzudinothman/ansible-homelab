@@ -16,8 +16,10 @@
 
     app_domain: expenses.fareezizzudinothman.com
 
-    frontend_image: ghcr.io/fareezizzudinothman/expenses-trackers-frontend:latest
-    backend_image: ghcr.io/fareezizzudinothman/expenses-trackers-backend:latest
+    image_tag: latest
+
+    frontend_image: "ghcr.io/fareezizzudinothman/expenses-trackers-frontend:{{ image_tag }}"
+    backend_image: "ghcr.io/fareezizzudinothman/expenses-trackers-backend:{{ image_tag }}"
 
     frontend_network: expenses_network
     proxy_network: proxy_network
