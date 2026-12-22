@@ -1,0 +1,221 @@
+- name: Deploy Expenses Tracker
+  hosts: webserver
+  become: true
+  gather_facts: false
+
+  vars:
+    app_name: expenses-trackers
+    app_base_dir: /opt/webstack/projects/expenses-trackers
+    app_deployment_dir: /opt/webstack/projects/expenses-trackers/deployment
+
+    nginx_base_dir: /opt/webstack/infrastructure/nginx
+    nginx_container_name: nginx-proxy
+
+    app_frontend_container: expenses-frontend
+    app_backend_container: expenses-backend
+
+    app_domain: expenses.fareezizzudinothman.com
+
+    frontend_image: ghcr.io/fareezizzudinothman/expenses-trackers-frontend:latest
+    backend_image: ghcr.io/fareezizzudinothman/expenses-trackers-backend:latest
+
+    frontend_network: expenses_network
+    proxy_network: proxy_network
+    database_network: database_network
+
+  tasks:
+
+    # Validate existing database configuration
+    - name: Check database environment file
+      ansible.builtin.stat:
+        path: "{{ app_deployment_dir }}/database/connection/db.env"
+      register: db_env_file
+
+    - name: Ensure database environment file exists
+      ansible.builtin.assert:
+        that:
+          - db_env_file.stat.exists
+          - db_env_file.stat.isreg
+          - db_env_file.stat.mode == "0600"
+        fail_msg: "Database connection file is missing or permissions are not 0600."
+
+    # Create application directories
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ app_base_dir }}"
+        - "{{ app_deployment_dir }}"
+
+    # Create application Docker network
+    - name: Create Expenses Tracker network
+      community.docker.docker_network:
+        name: "{{ frontend_network }}"
+        driver: bridge
+        state: present
+
+    # Create production Docker Compose
+    - name: Create Expenses Tracker Compose file
+      ansible.builtin.copy:
+        dest: "{{ app_deployment_dir }}/compose.yaml"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          services:
+
+            frontend:
+              image: {{ frontend_image }}
+              container_name: {{ app_frontend_container }}
+              restart: unless-stopped
+
+              networks:
+                - proxy_network
+                - expenses_network
+
+              security_opt:
+                - no-new-privileges:true
+
+              logging:
+                driver: json-file
+                options:
+                  max-size: "10m"
+                  max-file: "3"
+
+            backend:
+              image: {{ backend_image }}
+              container_name: {{ app_backend_container }}
+              restart: unless-stopped
+
+              env_file:
+                - ./database/connection/db.env
+
+              environment:
+                NODE_ENV: production
+
+              networks:
+                - expenses_network
+                - database_network
+
+              security_opt:
+                - no-new-privileges:true
+
+              healthcheck:
+                test:
+                  - CMD
+                  - node
+                  - -e
+                  - "fetch('http://127.0.0.1:2001/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+                interval: 30s
+                timeout: 10s
+                retries: 3
+                start_period: 30s
+
+              logging:
+                driver: json-file
+                options:
+                  max-size: "10m"
+                  max-file: "3"
+
+          networks:
+            proxy_network:
+              external: true
+              name: {{ proxy_network }}
+
+            database_network:
+              external: true
+              name: {{ database_network }}
+
+            expenses_network:
+              name: {{ frontend_network }}
+              driver: bridge
+      register: expenses_compose
+
+    # Create Shared Nginx virtual host
+    - name: Create Expenses Tracker Nginx configuration
+      ansible.builtin.copy:
+        dest: "{{ nginx_base_dir }}/conf.d/expenses.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          server {
+              listen 80;
+              server_name {{ app_domain }};
+
+              location / {
+                  proxy_pass http://{{ app_frontend_container }}:80;
+                  proxy_http_version 1.1;
+
+                  proxy_set_header Host $host;
+                  proxy_set_header X-Real-IP $remote_addr;
+                  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                  proxy_set_header X-Forwarded-Proto $scheme;
+
+                  proxy_read_timeout 300s;
+              }
+          }
+      register: expenses_nginx_config
+
+    # Verify Shared Nginx configuration
+    - name: Test Shared Nginx configuration
+      ansible.builtin.command:
+        cmd: docker exec {{ nginx_container_name }} nginx -t
+      changed_when: false
+
+    # Reload Shared Nginx when configuration changes
+    - name: Reload Shared Nginx
+      ansible.builtin.command:
+        cmd: docker exec {{ nginx_container_name }} nginx -s reload
+      when: expenses_nginx_config.changed
+
+    # Deploy application
+    - name: Deploy Expenses Tracker containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_deployment_dir }}"
+        project_name: expenses-trackers
+        state: present
+        pull: always
+        wait: true
+        wait_timeout: 120
+
+    # Verify frontend container
+    - name: Get frontend container information
+      community.docker.docker_container_info:
+        name: "{{ app_frontend_container }}"
+      register: frontend_info
+
+    # Verify backend container
+    - name: Get backend container information
+      community.docker.docker_container_info:
+        name: "{{ app_backend_container }}"
+      register: backend_info
+
+    # Verify API health
+    - name: Verify Expenses Tracker API health
+      ansible.builtin.command:
+        cmd: >
+          docker exec {{ app_backend_container }}
+          node -e "fetch('http://127.0.0.1:2001/api/health').then(async r => {
+          console.log(await r.text());
+          process.exit(r.ok ? 0 : 1);
+          }).catch(e => { console.error(e); process.exit(1); })"
+      register: api_health
+      changed_when: false
+      retries: 5
+      delay: 5
+      until: api_health.rc == 0
+
+    # Display deployment status
+    - name: Display Expenses Tracker deployment status
+      ansible.builtin.debug:
+        msg:
+          - "Application: {{ app_name }}"
+          - "Domain: {{ app_domain }}"
+          - "Frontend: {{ frontend_info.container.State.Status }}"
+          - "Backend: {{ backend_info.container.State.Status }}"
+          - "API health: {{ api_health.stdout }}"
